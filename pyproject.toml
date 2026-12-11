@@ -1,9 +1,22 @@
 [project]
 name = "options-lab"
-version = "0.1.0"
-description = "Option pricing, Greeks, implied volatility and multi-leg strategy payoffs"
+version = "1.0.0"
+description = "Options toolkit: pricing, Greeks, live volatility reports, implied distributions, strategy odds and a browser playground"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Arya" }]
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "scipy>=1.10", "matplotlib>=3.7"]
+keywords = ["options", "black-scholes", "implied volatility", "greeks", "monte carlo"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = ["numpy>=1.24", "scipy>=1.10", "pandas>=2.0", "matplotlib>=3.7", "yfinance>=0.2.40"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.5"]
 
 [project.scripts]
 options-lab = "options_lab.cli:main"
@@ -17,3 +30,11 @@ packages = ["options_lab"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "E731"]
