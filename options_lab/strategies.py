@@ -14,6 +14,7 @@ class Leg:
     qty: int         # +1 long, -1 short (contracts are per 1 share here)
     strike: float = 0.0
     premium: float | None = None  # filled in from Black-Scholes if None
+    vol: float | None = None      # per-leg implied vol (e.g. from a live smile); None = strategy vol
 
     def payoff(self, S):
         S = np.asarray(S, dtype=float)
@@ -33,7 +34,7 @@ class Strategy:
             if leg.kind == "stock":
                 leg.strike = leg.strike or S
             elif leg.premium is None:
-                leg.premium = bs_price(S, leg.strike, T, r, vol, leg.kind, q)
+                leg.premium = bs_price(S, leg.strike, T, r, leg.vol or vol, leg.kind, q)
         return self
 
     @property
@@ -51,7 +52,7 @@ class Strategy:
             if leg.kind == "stock":
                 out += leg.qty * (np.asarray(S_grid) - leg.strike)
             else:
-                now = np.array([bs_price(s, leg.strike, T, r, vol, leg.kind, q) for s in S_grid])
+                now = np.array([bs_price(s, leg.strike, T, r, leg.vol or vol, leg.kind, q) for s in S_grid])
                 out += leg.qty * (now - leg.premium)
         return out
 
@@ -61,7 +62,7 @@ class Strategy:
             if leg.kind == "stock":
                 tot["delta"] += leg.qty
                 continue
-            g = greeks(S, leg.strike, T, r, vol, leg.kind, q).as_dict()
+            g = greeks(S, leg.strike, T, r, leg.vol or vol, leg.kind, q).as_dict()
             for k in tot:
                 tot[k] += leg.qty * g[k]
         return tot
@@ -82,6 +83,29 @@ class Strategy:
             "grid": grid,
             "pnl": pnl,
         }
+
+
+    def probability(self, S, T, vol, mu=0.0, q=0.0, n=4001) -> dict:
+        """Probability of profit and expected P&L at expiry if the price is lognormal.
+
+        ``mu`` is the assumed annual drift: the risk-free rate gives the market's (risk-neutral)
+        view, 0 is a common conservative choice.
+        """
+        sd = vol * np.sqrt(T)
+        z = np.linspace(-6, 6, n)
+        prices = S * np.exp((mu - q - 0.5 * vol**2) * T + sd * z)
+        dens = np.exp(-0.5 * z**2)
+        dens /= dens.sum()
+        pnl = self.payoff(prices)
+        return {"pop": float(dens[pnl > 0].sum()), "expected_pnl": float(dens @ pnl),
+                "p_max_loss": float(dens[pnl <= pnl.min() + 1e-6].sum())}
+
+    def heatmap(self, S, T, r, vol, q=0.0, width=0.2, n_price=41, n_time=12):
+        """P&L grid over price (columns) and days remaining (rows), for a chart."""
+        prices = np.linspace(S * (1 - width), S * (1 + width), n_price)
+        days_left = np.linspace(T * 365, 0, n_time)
+        grid = np.array([self.value(prices, max(d / 365, 1e-6), r, vol, q) for d in days_left])
+        return prices, days_left, grid
 
 
 def _r(x, step=1.0):
