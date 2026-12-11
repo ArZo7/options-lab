@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
 from scipy.optimize import brentq
 from scipy.stats import norm
 
@@ -91,8 +92,10 @@ def implied_vol(price: float, S, K, T, r, kind="call", q=0.0, lo=1e-4, hi=5.0) -
 
 
 def binomial_price(S, K, T, r, vol, kind="put", american=True, steps=500, q=0.0) -> float:
-    """Cox-Ross-Rubinstein tree. Handles early exercise for American options."""
+    """Cox-Ross-Rubinstein tree, vectorised with NumPy. Handles early exercise for American options."""
     _check(S, K, T, vol)
+    if T == 0 or vol == 0:
+        return bs_price(S, K, T, r, vol, kind, q)
     dt = T / steps
     u = math.exp(vol * math.sqrt(dt))
     d = 1 / u
@@ -101,11 +104,102 @@ def binomial_price(S, K, T, r, vol, kind="put", american=True, steps=500, q=0.0)
         raise ValueError("unstable tree: increase steps")
     disc = math.exp(-r * dt)
     sign = 1 if kind == "call" else -1
-    values = [max(sign * (S * u ** j * d ** (steps - j) - K), 0.0) for j in range(steps + 1)]
+    j = np.arange(steps + 1)
+    values = np.maximum(sign * (S * u**j * d ** (steps - j) - K), 0.0)
     for i in range(steps - 1, -1, -1):
-        for j in range(i + 1):
-            cont = disc * (p * values[j + 1] + (1 - p) * values[j])
-            if american:
-                cont = max(cont, sign * (S * u ** j * d ** (i - j) - K))
-            values[j] = cont
-    return values[0]
+        values = disc * (p * values[1:i + 2] + (1 - p) * values[: i + 1])
+        if american:
+            jj = j[: i + 1]
+            values = np.maximum(values, sign * (S * u**jj * d ** (i - jj) - K))
+    return float(values[0])
+
+
+def second_order(S, K, T, r, vol, kind="call", q=0.0) -> dict:
+    """Vanna (dDelta/dVol per vol point), volga (dVega/dVol per vol point²) and charm (dDelta per day)."""
+    _check(S, K, T, vol)
+    if T <= 0 or vol <= 0:
+        raise ValueError("needs T > 0 and vol > 0")
+    d1, d2 = _d1d2(S, K, T, r, vol, q)
+    sqT = math.sqrt(T)
+    dq = math.exp(-q * T)
+    pdf = norm.pdf(d1)
+    vanna = -dq * pdf * d2 / vol / 100
+    volga = S * dq * pdf * sqT * d1 * d2 / vol / 10_000
+    charm_common = dq * pdf * (2 * (r - q) * T - d2 * vol * sqT) / (2 * T * vol * sqT)
+    if kind == "call":
+        charm = q * dq * norm.cdf(d1) - charm_common
+    else:
+        charm = -q * dq * norm.cdf(-d1) - charm_common
+    return {"vanna": float(vanna), "volga": float(volga), "charm": float(charm / 365)}
+
+
+def prob_above(S, K, T, vol, mu=0.0, q=0.0) -> float:
+    """Probability that a lognormal price ends above K. ``mu`` = drift (use r for risk-neutral)."""
+    if T <= 0 or vol <= 0:
+        return float(S > K)
+    d2 = (math.log(S / K) + (mu - q - 0.5 * vol * vol) * T) / (vol * math.sqrt(T))
+    return float(norm.cdf(d2))
+
+
+def expected_move(S, T, vol) -> float:
+    """One standard deviation price move over T years: S · σ · √T."""
+    return S * vol * math.sqrt(T)
+
+
+@dataclass
+class MCResult:
+    price: float
+    std_error: float
+    paths: int
+
+    @property
+    def ci95(self) -> tuple[float, float]:
+        return self.price - 1.96 * self.std_error, self.price + 1.96 * self.std_error
+
+
+def monte_carlo(S, K, T, r, vol, kind="call", style="european", barrier: float | None = None,
+                q=0.0, paths=100_000, steps=252, seed=0) -> MCResult:
+    """Monte Carlo pricer under geometric Brownian motion with antithetic variates.
+
+    style:
+      ``european``  payoff on the final price
+      ``asian``     payoff on the arithmetic average price (average-price option)
+      ``up_and_out`` / ``down_and_out``  knocked out if the path touches ``barrier``
+      ``lookback``  floating strike: call pays S_T − min(S), put pays max(S) − S_T (K ignored)
+    """
+    _check(S, K, T, vol)
+    if style in ("up_and_out", "down_and_out") and barrier is None:
+        raise ValueError("barrier options need a barrier level")
+    rng = np.random.default_rng(seed)
+    half = max(paths // 2, 1)
+    steps = 1 if style == "european" else steps
+    dt = T / steps
+    sign = 1 if kind == "call" else -1
+    drift, diff = (r - q - 0.5 * vol**2) * dt, vol * math.sqrt(dt)
+
+    def payoff_of(path):
+        final = path[:, -1]
+        if style == "european":
+            return np.maximum(sign * (final - K), 0)
+        if style == "asian":
+            return np.maximum(sign * (path.mean(axis=1) - K), 0)
+        if style == "up_and_out":
+            return np.where(path.max(axis=1) < barrier, np.maximum(sign * (final - K), 0), 0.0)
+        if style == "down_and_out":
+            return np.where(path.min(axis=1) > barrier, np.maximum(sign * (final - K), 0), 0.0)
+        if style == "lookback":
+            lo, hi = np.minimum(path.min(axis=1), S), np.maximum(path.max(axis=1), S)
+            return final - lo if kind == "call" else hi - final
+        raise ValueError(f"unknown style {style!r}")
+
+    # simulate in chunks of ~1M numbers so memory stays small whatever `paths` is
+    chunk = max(1, 1_000_000 // steps)
+    pair_means = []
+    for start in range(0, half, chunk):
+        m = min(chunk, half - start)
+        z = rng.standard_normal((m, steps))
+        up = S * np.exp(np.cumsum(drift + diff * z, axis=1))
+        down = S * np.exp(np.cumsum(drift - diff * z, axis=1))  # antithetic twin
+        pair_means.append((payoff_of(up) + payoff_of(down)) / 2)
+    pair = math.exp(-r * T) * np.concatenate(pair_means)
+    return MCResult(float(pair.mean()), float(pair.std(ddof=1) / math.sqrt(half)), 2 * half)
