@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Options Lab · Playground</title>
+<style>
+  :root{--bg:#0b0f19;--card:#0f1420;--line:#1d2638;--fg:#e6ebf5;--muted:#8a94ab;--green:#34d399;--red:#f87171;--blue:#60a5fa;--violet:#a78bfa;--amber:#fbbf24}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+  main{max-width:1200px;margin:0 auto;padding:28px 20px;display:grid;grid-template-columns:330px 1fr;gap:18px}
+  h1{grid-column:1/-1;margin:0;font-size:26px} h1 small{color:var(--muted);font-weight:400;font-size:14px;margin-left:8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  label{display:flex;justify-content:space-between;color:var(--muted);font-size:12px;margin-top:12px}
+  label b{color:var(--fg);font-weight:600}
+  input[type=range]{width:100%;accent-color:var(--blue)}
+  select,input[type=number],button{background:#141b2b;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit}
+  button{cursor:pointer} button:hover{border-color:var(--blue)}
+  .legs{margin-top:14px} .leg{display:grid;grid-template-columns:64px 62px 1fr 28px;gap:6px;margin-top:6px}
+  .leg button{padding:0} .leg>*{min-width:0;width:100%}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+  .stat{background:#131a29;border-radius:10px;padding:10px} .stat span{display:block;color:var(--muted);font-size:11px} .stat b{font-size:17px;font-variant-numeric:tabular-nums}
+  canvas{width:100%;height:440px;display:block}
+  .greeks{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:14px}
+  .pos{color:var(--green)} .neg{color:var(--red)}
+  footer{grid-column:1/-1;color:#69738a;font-size:12px}
+  @media(max-width:860px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Options Lab <small>Black-Scholes strategy playground</small></h1>
+
+  <section class="card">
+    <label>Preset</label>
+    <select id="preset" style="width:100%;margin-top:4px"></select>
+    <label>Spot price <b id="spotV"></b></label><input id="spot" type="range" min="10" max="500" step="1" value="100">
+    <label>Volatility <b id="volV"></b></label><input id="vol" type="range" min="0.05" max="1.2" step="0.01" value="0.25">
+    <label>Days to expiry <b id="daysV"></b></label><input id="days" type="range" min="1" max="365" step="1" value="45">
+    <label>Days elapsed (what-if) <b id="elapsedV"></b></label><input id="elapsed" type="range" min="0" max="45" step="1" value="0">
+    <label>Risk-free rate <b id="rateV"></b></label><input id="rate" type="range" min="0" max="0.1" step="0.0025" value="0.04">
+    <div class="legs">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b>Legs</b><button id="add">+ Add leg</button></div>
+      <div id="legs"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="stats">
+      <div class="stat"><span>Net debit / credit</span><b id="net"></b></div>
+      <div class="stat"><span>Max profit</span><b id="maxp"></b></div>
+      <div class="stat"><span>Max loss</span><b id="maxl"></b></div>
+      <div class="stat"><span>Breakevens</span><b id="be"></b></div>
+    </div>
+    <canvas id="chart"></canvas>
+    <div class="greeks" id="greeks"></div>
+  </section>
+  <footer>Per-share profit/loss. White = at expiry, blue = at the "days elapsed" point. European options, no dividends. Educational tool, not investment advice.</footer>
+</main>
+
+<script>
+// ---------- maths ----------
+function erf(x){ // Abramowitz & Stegun 7.1.26
+  const s=Math.sign(x); x=Math.abs(x);
+  const t=1/(1+0.3275911*x);
+  const y=1-((((1.061405429*t-1.453152027)*t+1.421413741)*t-0.284496736)*t+0.254829592)*t*Math.exp(-x*x);
+  return s*y;
+}
+const N=x=>0.5*(1+erf(x/Math.SQRT2));
+const n=x=>Math.exp(-x*x/2)/Math.sqrt(2*Math.PI);
+
+function bs(S,K,T,r,v,kind){
+  if(T<=1e-9||v<=0){return kind==="call"?Math.max(S-K,0):Math.max(K-S,0);}
+  const d1=(Math.log(S/K)+(r+v*v/2)*T)/(v*Math.sqrt(T)), d2=d1-v*Math.sqrt(T);
+  return kind==="call"?S*N(d1)-K*Math.exp(-r*T)*N(d2):K*Math.exp(-r*T)*N(-d2)-S*N(-d1);
+}
+function greeks(S,K,T,r,v,kind){
+  if(T<=1e-9) return {delta:kind==="call"?+(S>K):-(S<K),gamma:0,vega:0,theta:0};
+  const sq=Math.sqrt(T), d1=(Math.log(S/K)+(r+v*v/2)*T)/(v*sq), d2=d1-v*sq;
+  const common=-S*n(d1)*v/(2*sq);
+  return {
+    delta: kind==="call"?N(d1):N(d1)-1,
+    gamma: n(d1)/(S*v*sq),
+    vega: S*n(d1)*sq/100,
+    theta: (kind==="call"?common-r*K*Math.exp(-r*T)*N(d2):common+r*K*Math.exp(-r*T)*N(-d2))/365,
+  };
+}
+
+// ---------- state ----------
+const $=id=>document.getElementById(id);
+let legs=[];
+const PRESETS={
+  "Long call":S=>[["call",1,S]],
+  "Long put":S=>[["put",1,S]],
+  "Covered call":S=>[["stock",1,S],["call",-1,S*1.05]],
+  "Protective put":S=>[["stock",1,S],["put",1,S*0.95]],
+  "Bull call spread":S=>[["call",1,S],["call",-1,S*1.05]],
+  "Bear put spread":S=>[["put",1,S],["put",-1,S*0.95]],
+  "Straddle":S=>[["call",1,S],["put",1,S]],
+  "Strangle":S=>[["call",1,S*1.05],["put",1,S*0.95]],
+  "Iron condor":S=>[["put",1,S*0.9],["put",-1,S*0.95],["call",-1,S*1.05],["call",1,S*1.1]],
+  "Butterfly":S=>[["call",1,S*0.95],["call",-2,S],["call",1,S*1.05]],
+};
+const P=()=>({S:+$("spot").value,v:+$("vol").value,T:+$("days").value/365,el:+$("elapsed").value/365,r:+$("rate").value});
+
+function loadPreset(name){
+  const S=+$("spot").value, step=S<200?1:5;
+  legs=PRESETS[name](S).map(([kind,qty,k])=>({kind,qty,strike:Math.round(k/step)*step}));
+  priceLegs(); renderLegs(); draw();
+}
+function priceLegs(){ // lock in premiums at current inputs
+  const {S,v,T,r}=P();
+  legs.forEach(l=>l.premium=l.kind==="stock"?l.strike:bs(S,l.strike,T,r,v,l.kind));
+}
+function renderLegs(){
+  $("legs").innerHTML="";
+  legs.forEach((l,i)=>{
+    const row=document.createElement("div"); row.className="leg";
+    row.innerHTML=`<select><option${l.kind==="call"?" selected":""}>call</option><option${l.kind==="put"?" selected":""}>put</option><option${l.kind==="stock"?" selected":""}>stock</option></select>
+      <input type="number" step="1" value="${l.qty}"><input type="number" step="0.5" value="${l.strike}"><button title="remove">×</button>`;
+    const [sel,qty,k,del]=row.children;
+    sel.onchange=()=>{l.kind=sel.value;priceLegs();draw();};
+    qty.oninput=()=>{l.qty=+qty.value;draw();};
+    k.oninput=()=>{l.strike=+k.value;priceLegs();draw();};
+    del.onclick=()=>{legs.splice(i,1);renderLegs();draw();};
+    $("legs").appendChild(row);
+  });
+}
+
+function pnlAt(S,T,r,v){
+  return legs.reduce((s,l)=>{
+    if(l.kind==="stock") return s+l.qty*(S-l.premium);
+    return s+l.qty*(bs(S,l.strike,T,r,v,l.kind)-l.premium);
+  },0);
+}
+
+// ---------- drawing ----------
+function draw(){
+  const {S,v,T,el,r}=P();
+  $("spotV").textContent=S.toFixed(0); $("volV").textContent=(v*100).toFixed(0)+"%";
+  $("daysV").textContent=Math.round(T*365); $("rateV").textContent=(r*100).toFixed(2)+"%";
+  $("elapsed").max=Math.round(T*365); $("elapsedV").textContent=Math.round(el*365);
+
+  const cv=$("chart"), dpr=window.devicePixelRatio||1, W=cv.clientWidth, H=cv.clientHeight;
+  cv.width=W*dpr; cv.height=H*dpr; const g=cv.getContext("2d"); g.scale(dpr,dpr); g.clearRect(0,0,W,H);
+  if(!legs.length){g.fillStyle="#8a94ab";g.fillText("Add a leg to start",20,30);return;}
+
+  const strikes=legs.map(l=>l.strike).concat([S]);
+  const span=Math.max(Math.max(...strikes)-S,S-Math.min(...strikes))+S*0.12;
+  const x0=S-span,x1=S+span,NPTS=300,xs=[...Array(NPTS)].map((_,i)=>x0+(x1-x0)*i/(NPTS-1));
+  const exp=xs.map(x=>pnlAt(x,0,r,v)), mid=xs.map(x=>pnlAt(x,Math.max(T-el,0),r,v));
+  let lo=Math.min(...exp,...mid,0),hi=Math.max(...exp,...mid,0); const pad=(hi-lo)*0.1||1; lo-=pad; hi+=pad;
+  const L=52,R=12,Tp=10,B=28, X=x=>L+(x-x0)/(x1-x0)*(W-L-R), Y=y=>Tp+(hi-y)/(hi-lo)*(H-Tp-B);
+
+  g.font="11px system-ui"; g.strokeStyle="#1d2638"; g.fillStyle="#8a94ab"; g.lineWidth=1;
+  for(let i=0;i<=5;i++){const y=lo+(hi-lo)*i/5;g.beginPath();g.moveTo(L,Y(y));g.lineTo(W-R,Y(y));g.stroke();g.fillText(y.toFixed(2),4,Y(y)+4);}
+  for(let i=0;i<=6;i++){const x=x0+(x1-x0)*i/6;g.fillText(x.toFixed(0),X(x)-10,H-8);}
+  // profit/loss shading: clip the area under the curve to above/below zero
+  const area=()=>{g.beginPath();g.moveTo(X(xs[0]),Y(0));xs.forEach((x,i)=>g.lineTo(X(x),Y(exp[i])));g.lineTo(X(xs[NPTS-1]),Y(0));g.closePath();};
+  [[Tp,Y(0)-Tp,"rgba(52,211,153,.16)"],[Y(0),H-B-Y(0),"rgba(248,113,113,.14)"]].forEach(([top,h,c])=>{
+    g.save();g.beginPath();g.rect(L,top,W-L-R,h);g.clip();area();g.fillStyle=c;g.fill();g.restore();});
+  g.strokeStyle="#56607a"; g.beginPath(); g.moveTo(L,Y(0)); g.lineTo(W-R,Y(0)); g.stroke();
+  g.setLineDash([3,3]); g.strokeStyle="#fbbf24"; g.beginPath(); g.moveTo(X(S),Tp); g.lineTo(X(S),H-B); g.stroke(); g.setLineDash([]);
+  const line=(ys,col,w,dash)=>{g.strokeStyle=col;g.lineWidth=w;g.setLineDash(dash||[]);g.beginPath();xs.forEach((x,i)=>i?g.lineTo(X(x),Y(ys[i])):g.moveTo(X(x),Y(ys[i])));g.stroke();g.setLineDash([]);};
+  line(mid,"#60a5fa",1.5,[6,4]); line(exp,"#e6ebf5",2.2);
+
+  // stats
+  const net=legs.reduce((s,l)=>s+l.qty*l.premium,0);
+  $("net").textContent=(net>=0?"Debit ":"Credit ")+Math.abs(net).toFixed(2);
+  const slopeR=exp[NPTS-1]-exp[NPTS-2];
+  $("maxp").textContent=slopeR>1e-9?"Unlimited":Math.max(...exp).toFixed(2);
+  $("maxl").textContent=slopeR<-1e-9?"Unlimited":Math.min(...exp).toFixed(2);
+  const be=[]; for(let i=0;i<NPTS-1;i++) if(Math.sign(exp[i])!==Math.sign(exp[i+1])&&exp[i]!==0)
+    be.push(xs[i]-exp[i]*(xs[i+1]-xs[i])/(exp[i+1]-exp[i]));
+  $("be").textContent=be.length?be.map(b=>b.toFixed(2)).join(" · "):"–";
+
+  const G={delta:0,gamma:0,vega:0,theta:0};
+  legs.forEach(l=>{ if(l.kind==="stock"){G.delta+=l.qty;return;}
+    const q=greeks(S,l.strike,Math.max(T-el,0),r,v,l.kind); for(const k in G) G[k]+=l.qty*q[k]; });
+  const val=pnlAt(S,Math.max(T-el,0),r,v);
+  $("greeks").innerHTML=[["P/L now",val],["Delta",G.delta],["Gamma",G.gamma],["Vega / vol-pt",G.vega],["Theta / day",G.theta]]
+    .map(([k,x])=>`<div class="stat"><span>${k}</span><b class="${x>=0?"pos":"neg"}">${x>=0?"+":""}${x.toFixed(k==="Gamma"?4:3)}</b></div>`).join("");
+}
+
+// ---------- wiring ----------
+Object.keys(PRESETS).forEach(k=>$("preset").add(new Option(k,k)));
+$("preset").value="Iron condor";
+$("preset").onchange=()=>loadPreset($("preset").value);
+$("spot").oninput=()=>loadPreset($("preset").value);
+["vol","days","rate"].forEach(id=>$(id).oninput=()=>{priceLegs();draw();});
+$("elapsed").oninput=draw;
+$("add").onclick=()=>{legs.push({kind:"call",qty:1,strike:+$("spot").value});priceLegs();renderLegs();draw();};
+window.onresize=draw;
+loadPreset("Iron condor");
+</script>
+</body>
+</html>
