@@ -18,7 +18,10 @@
   button{cursor:pointer} button:hover{border-color:var(--blue)}
   .legs{margin-top:14px} .leg{display:grid;grid-template-columns:64px 62px 1fr 28px;gap:6px;margin-top:6px}
   .leg button{padding:0} .leg>*{min-width:0;width:100%}
-  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+  .stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px}
+  #heat{height:190px;margin-top:14px;border-radius:8px}
+  .row{display:flex;gap:8px;margin-top:14px} .row button{flex:1}
+  .hint{color:var(--muted);font-size:11px;margin-top:6px}
   .stat{background:#131a29;border-radius:10px;padding:10px} .stat span{display:block;color:var(--muted);font-size:11px} .stat b{font-size:17px;font-variant-numeric:tabular-nums}
   canvas{width:100%;height:440px;display:block}
   .greeks{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:14px}
@@ -43,6 +46,8 @@
       <div style="display:flex;justify-content:space-between;align-items:center"><b>Legs</b><button id="add">+ Add leg</button></div>
       <div id="legs"></div>
     </div>
+    <div class="row"><button id="share">Copy share link</button><button id="reset">Reset premiums</button></div>
+    <div class="hint" id="shareMsg">Premiums lock in when you pick a preset or change a strike. Move spot/vol/time to see what-ifs.</div>
   </section>
 
   <section class="card">
@@ -51,11 +56,16 @@
       <div class="stat"><span>Max profit</span><b id="maxp"></b></div>
       <div class="stat"><span>Max loss</span><b id="maxl"></b></div>
       <div class="stat"><span>Breakevens</span><b id="be"></b></div>
+      <div class="stat"><span>Chance of profit</span><b id="pop"></b></div>
     </div>
     <canvas id="chart"></canvas>
     <div class="greeks" id="greeks"></div>
+    <canvas id="heat"></canvas>
+    <div class="hint">Heatmap: profit/loss by price (across) and days left (down, today at the top). Green = profit.</div>
   </section>
-  <footer>Per-share profit/loss. White = at expiry, blue = at the "days elapsed" point. European options, no dividends. Educational tool, not investment advice.</footer>
+  <footer>Per-share profit/loss. White = at expiry, blue = at the "days elapsed" point, shaded band = ±1σ expected move.
+Chance of profit assumes a lognormal price at the chosen volatility (risk-neutral drift). European options, no dividends.
+Educational tool, not investment advice.</footer>
 </main>
 
 <script>
@@ -100,6 +110,11 @@ const PRESETS={
   "Strangle":S=>[["call",1,S*1.05],["put",1,S*0.95]],
   "Iron condor":S=>[["put",1,S*0.9],["put",-1,S*0.95],["call",-1,S*1.05],["call",1,S*1.1]],
   "Butterfly":S=>[["call",1,S*0.95],["call",-2,S],["call",1,S*1.05]],
+  "Short strangle":S=>[["call",-1,S*1.07],["put",-1,S*0.93]],
+  "Jade lizard":S=>[["put",-1,S*0.95],["call",-1,S*1.05],["call",1,S*1.1]],
+  "Call ratio spread":S=>[["call",1,S],["call",-2,S*1.07]],
+  "Risk reversal":S=>[["put",-1,S*0.95],["call",1,S*1.05]],
+  "Collar":S=>[["stock",1,S],["put",1,S*0.95],["call",-1,S*1.05]],
 };
 const P=()=>({S:+$("spot").value,v:+$("vol").value,T:+$("days").value/365,el:+$("elapsed").value/365,r:+$("rate").value});
 
@@ -162,6 +177,8 @@ function draw(){
   g.strokeStyle="#56607a"; g.beginPath(); g.moveTo(L,Y(0)); g.lineTo(W-R,Y(0)); g.stroke();
   g.setLineDash([3,3]); g.strokeStyle="#fbbf24"; g.beginPath(); g.moveTo(X(S),Tp); g.lineTo(X(S),H-B); g.stroke(); g.setLineDash([]);
   const line=(ys,col,w,dash)=>{g.strokeStyle=col;g.lineWidth=w;g.setLineDash(dash||[]);g.beginPath();xs.forEach((x,i)=>i?g.lineTo(X(x),Y(ys[i])):g.moveTo(X(x),Y(ys[i])));g.stroke();g.setLineDash([]);};
+  const Trem=Math.max(T-el,0), em=S*v*Math.sqrt(Trem);
+  if(em>0){g.fillStyle="rgba(96,165,250,.07)";g.fillRect(X(Math.max(S-em,x0)),Tp,X(Math.min(S+em,x1))-X(Math.max(S-em,x0)),H-Tp-B);}
   line(mid,"#60a5fa",1.5,[6,4]); line(exp,"#e6ebf5",2.2);
 
   // stats
@@ -173,6 +190,12 @@ function draw(){
   const be=[]; for(let i=0;i<NPTS-1;i++) if(Math.sign(exp[i])!==Math.sign(exp[i+1])&&exp[i]!==0)
     be.push(xs[i]-exp[i]*(xs[i+1]-xs[i])/(exp[i+1]-exp[i]));
   $("be").textContent=be.length?be.map(b=>b.toFixed(2)).join(" · "):"–";
+  // chance of profit at expiry under a lognormal price, risk-neutral drift
+  let pop=0,tot=0; const sd=v*Math.sqrt(Math.max(Trem,1e-9));
+  for(let i=0;i<=800;i++){const z=-6+12*i/800,w=Math.exp(-z*z/2),px=S*Math.exp((r-v*v/2)*Trem+sd*z);tot+=w;if(pnlAt(px,0,r,v)>0)pop+=w;}
+  $("pop").textContent=(100*pop/tot).toFixed(1)+"%";
+  drawHeat(x0,x1,S,Trem,r,v);
+  location.replace("#"+encodeState());
 
   const G={delta:0,gamma:0,vega:0,theta:0};
   legs.forEach(l=>{ if(l.kind==="stock"){G.delta+=l.qty;return;}
@@ -180,6 +203,33 @@ function draw(){
   const val=pnlAt(S,Math.max(T-el,0),r,v);
   $("greeks").innerHTML=[["P/L now",val],["Delta",G.delta],["Gamma",G.gamma],["Vega / vol-pt",G.vega],["Theta / day",G.theta]]
     .map(([k,x])=>`<div class="stat"><span>${k}</span><b class="${x>=0?"pos":"neg"}">${x>=0?"+":""}${x.toFixed(k==="Gamma"?4:3)}</b></div>`).join("");
+}
+
+function drawHeat(x0,x1,S,Trem,r,v){
+  const cv=$("heat"),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+  cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,W,H);
+  const nx=90,ny=24,vals=[];let m=1e-9;
+  for(let j=0;j<ny;j++){const t=Trem*(1-j/(ny-1));const row=[];
+    for(let i=0;i<nx;i++){const px=x0+(x1-x0)*i/(nx-1);const val=pnlAt(px,t,r,v);row.push(val);m=Math.max(m,Math.abs(val));}vals.push(row);}
+  const cw=W/nx,ch=H/ny;
+  vals.forEach((row,j)=>row.forEach((val,i)=>{const a=Math.min(Math.abs(val)/m,1);
+    g.fillStyle=val>=0?`rgba(52,211,153,${0.08+0.8*a})`:`rgba(248,113,113,${0.08+0.8*a})`;g.fillRect(i*cw,j*ch,cw+0.5,ch+0.5);}));
+  const xs=(S-x0)/(x1-x0)*W;g.strokeStyle="#fbbf24";g.setLineDash([3,3]);g.beginPath();g.moveTo(xs,0);g.lineTo(xs,H);g.stroke();g.setLineDash([]);
+  g.fillStyle="#e6ebf5";g.font="11px system-ui";g.fillText(`${Math.round(Trem*365)}d left`,6,13);g.fillText("expiry",6,H-6);
+}
+
+// ---------- share links ----------
+function encodeState(){
+  const st={s:+$("spot").value,v:+$("vol").value,d:+$("days").value,e:+$("elapsed").value,r:+$("rate").value,p:$("preset").value,
+    l:legs.map(l=>[l.kind[0],l.qty,l.strike,+l.premium.toFixed(4)])};
+  return btoa(JSON.stringify(st));
+}
+function decodeState(h){
+  try{const st=JSON.parse(atob(h));
+    $("spot").value=st.s;$("vol").value=st.v;$("days").value=st.d;$("rate").value=st.r;$("elapsed").max=st.d;$("elapsed").value=st.e;
+    if(st.p)$("preset").value=st.p;
+    legs=st.l.map(([k,q,K,p])=>({kind:{c:"call",p:"put",s:"stock"}[k],qty:q,strike:K,premium:p}));
+    return legs.length>0;}catch(e){return false;}
 }
 
 // ---------- wiring ----------
@@ -191,7 +241,9 @@ $("spot").oninput=()=>loadPreset($("preset").value);
 $("elapsed").oninput=draw;
 $("add").onclick=()=>{legs.push({kind:"call",qty:1,strike:+$("spot").value});priceLegs();renderLegs();draw();};
 window.onresize=draw;
-loadPreset("Iron condor");
+$("share").onclick=()=>{navigator.clipboard.writeText(location.href).then(()=>{$("shareMsg").textContent="Link copied: it reopens this exact position.";});};
+$("reset").onclick=()=>{priceLegs();draw();};
+if(location.hash.length>1&&decodeState(location.hash.slice(1))){renderLegs();draw();}else{loadPreset("Iron condor");}
 </script>
 </body>
 </html>
