@@ -84,6 +84,9 @@ def implied_vol(price: float, S, K, T, r, kind="call", q=0.0, lo=1e-4, hi=5.0) -
     low_p, high_p = bs_price(S, K, T, r, lo, kind, q), bs_price(S, K, T, r, hi, kind, q)
     if not low_p - 1e-10 <= price <= high_p + 1e-10:
         raise ValueError(f"price {price:.4f} is outside the no-arbitrage range [{low_p:.4f}, {high_p:.4f}]")
+    if high_p - low_p < 1e-12 or price <= low_p + 1e-10:
+        # at expiry, or priced at its zero-volatility value: every volatility fits, so there is no answer
+        raise ValueError(f"price {price:.4f} does not depend on volatility here; implied volatility is undefined")
     # Newton first (fast), Brent as a safe fallback
     vol = 0.3
     for _ in range(50):

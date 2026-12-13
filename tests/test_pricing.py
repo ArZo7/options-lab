@@ -101,3 +101,12 @@ def test_option_kind_is_case_insensitive_and_validated():
                 lambda: Leg("future", 1)):
         with pytest.raises(ValueError, match="kind must be"):
             bad()
+
+
+@pytest.mark.parametrize("args", [
+    (10, 100, 90, 0, 0.05),     # at expiry the price is intrinsic whatever the volatility
+    (0.0, 100, 150, 0.1, 0.0),  # worthless far out of the money: any low volatility fits
+])
+def test_implied_vol_refuses_when_volatility_does_not_matter(args):
+    with pytest.raises(ValueError, match="undefined"):
+        implied_vol(*args)
