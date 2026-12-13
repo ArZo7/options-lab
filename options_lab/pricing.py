@@ -16,6 +16,14 @@ def _check(S, K, T, vol):
         raise ValueError("time and volatility cannot be negative")
 
 
+def _kind(kind: str) -> str:
+    """'call' or 'put', whatever the capitalisation; anything else is an error, not a silent put."""
+    k = str(kind).strip().lower()
+    if k not in ("call", "put"):
+        raise ValueError(f"kind must be 'call' or 'put', not {kind!r}")
+    return k
+
+
 def _d1d2(S, K, T, r, vol, q):
     d1 = (math.log(S / K) + (r - q + 0.5 * vol * vol) * T) / (vol * math.sqrt(T))
     return d1, d1 - vol * math.sqrt(T)
@@ -24,7 +32,7 @@ def _d1d2(S, K, T, r, vol, q):
 def bs_price(S: float, K: float, T: float, r: float, vol: float, kind: str = "call", q: float = 0.0) -> float:
     """European option price. T in years; r, vol, q as decimals (continuous)."""
     _check(S, K, T, vol)
-    kind = kind.lower()
+    kind = _kind(kind)
     if T == 0 or vol == 0:
         fwd = S * math.exp((r - q) * T)
         intrinsic = max(fwd - K, 0) if kind == "call" else max(K - fwd, 0)
@@ -32,9 +40,7 @@ def bs_price(S: float, K: float, T: float, r: float, vol: float, kind: str = "ca
     d1, d2 = _d1d2(S, K, T, r, vol, q)
     if kind == "call":
         return S * math.exp(-q * T) * norm.cdf(d1) - K * math.exp(-r * T) * norm.cdf(d2)
-    if kind == "put":
-        return K * math.exp(-r * T) * norm.cdf(-d2) - S * math.exp(-q * T) * norm.cdf(-d1)
-    raise ValueError("kind must be 'call' or 'put'")
+    return K * math.exp(-r * T) * norm.cdf(-d2) - S * math.exp(-q * T) * norm.cdf(-d1)
 
 
 @dataclass
@@ -52,6 +58,7 @@ class Greeks:
 
 def greeks(S, K, T, r, vol, kind="call", q=0.0) -> Greeks:
     _check(S, K, T, vol)
+    kind = _kind(kind)
     if T <= 0 or vol <= 0:
         raise ValueError("Greeks need T > 0 and vol > 0")
     d1, d2 = _d1d2(S, K, T, r, vol, q)
@@ -73,6 +80,7 @@ def greeks(S, K, T, r, vol, kind="call", q=0.0) -> Greeks:
 
 def implied_vol(price: float, S, K, T, r, kind="call", q=0.0, lo=1e-4, hi=5.0) -> float:
     """Volatility that makes the Black-Scholes price equal the market price."""
+    kind = _kind(kind)
     low_p, high_p = bs_price(S, K, T, r, lo, kind, q), bs_price(S, K, T, r, hi, kind, q)
     if not low_p - 1e-10 <= price <= high_p + 1e-10:
         raise ValueError(f"price {price:.4f} is outside the no-arbitrage range [{low_p:.4f}, {high_p:.4f}]")
@@ -94,6 +102,7 @@ def implied_vol(price: float, S, K, T, r, kind="call", q=0.0, lo=1e-4, hi=5.0) -
 def binomial_price(S, K, T, r, vol, kind="put", american=True, steps=500, q=0.0) -> float:
     """Cox-Ross-Rubinstein tree, vectorised with NumPy. Handles early exercise for American options."""
     _check(S, K, T, vol)
+    kind = _kind(kind)
     if T == 0 or vol == 0:
         return bs_price(S, K, T, r, vol, kind, q)
     dt = T / steps
@@ -117,6 +126,7 @@ def binomial_price(S, K, T, r, vol, kind="put", american=True, steps=500, q=0.0)
 def second_order(S, K, T, r, vol, kind="call", q=0.0) -> dict:
     """Vanna (dDelta/dVol per vol point), volga (dVega/dVol per vol point²) and charm (dDelta per day)."""
     _check(S, K, T, vol)
+    kind = _kind(kind)
     if T <= 0 or vol <= 0:
         raise ValueError("needs T > 0 and vol > 0")
     d1, d2 = _d1d2(S, K, T, r, vol, q)
@@ -168,6 +178,7 @@ def monte_carlo(S, K, T, r, vol, kind="call", style="european", barrier: float |
       ``lookback``  floating strike: call pays S_T − min(S), put pays max(S) − S_T (K ignored)
     """
     _check(S, K, T, vol)
+    kind = _kind(kind)
     if style in ("up_and_out", "down_and_out") and barrier is None:
         raise ValueError("barrier options need a barrier level")
     rng = np.random.default_rng(seed)
