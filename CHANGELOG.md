@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Option kind is case-insensitive everywhere (`"Call"` used to give put Greeks and tree/Monte Carlo prices) and unknown kinds are rejected.
+- `implied_vol` raises instead of returning its starting guess when the price does not depend on volatility (at expiry, or worthless out of the money).
+
 ## 1.0.0 — 2026-12-12
 
 ### Added

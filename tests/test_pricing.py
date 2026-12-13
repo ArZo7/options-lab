@@ -85,3 +85,28 @@ def test_every_strategy_and_cli(tmp_path, capsys):
         assert (tmp_path / f"{name}.png").exists()
     assert main(["price", "--spot", "100", "--strike", "100", "--vol", "0.2", "--days", "365", "--rate", "0.05"]) == 0
     assert "10.4506" in capsys.readouterr().out
+
+
+def test_option_kind_is_case_insensitive_and_validated():
+    from options_lab.pricing import binomial_price, bs_price, greeks, monte_carlo, second_order
+    from options_lab.strategies import Leg
+
+    args = (100, 100, 1, 0.05, 0.2)
+    assert greeks(*args, "Call").delta == pytest.approx(greeks(*args, "call").delta)
+    assert binomial_price(*args, "CALL", american=False) == pytest.approx(bs_price(*args, "call"), abs=0.02)
+    assert second_order(*args, "Put") == second_order(*args, "put")
+    assert monte_carlo(*args, "Call", paths=2000).price > 8  # a put would be ~5.6, a call ~10.5
+    assert Leg("Put", 1, 100).kind == "put"
+    for bad in (lambda: bs_price(100, 100, 0, 0.05, 0.2, "banana"), lambda: greeks(*args, "c"),
+                lambda: Leg("future", 1)):
+        with pytest.raises(ValueError, match="kind must be"):
+            bad()
+
+
+@pytest.mark.parametrize("args", [
+    (10, 100, 90, 0, 0.05),     # at expiry the price is intrinsic whatever the volatility
+    (0.0, 100, 150, 0.1, 0.0),  # worthless far out of the money: any low volatility fits
+])
+def test_implied_vol_refuses_when_volatility_does_not_matter(args):
+    with pytest.raises(ValueError, match="undefined"):
+        implied_vol(*args)

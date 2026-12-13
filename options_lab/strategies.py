@@ -16,6 +16,11 @@ class Leg:
     premium: float | None = None  # filled in from Black-Scholes if None
     vol: float | None = None      # per-leg implied vol (e.g. from a live smile); None = strategy vol
 
+    def __post_init__(self):
+        self.kind = str(self.kind).strip().lower()
+        if self.kind not in ("call", "put", "stock"):
+            raise ValueError(f"leg kind must be 'call', 'put' or 'stock', not {self.kind!r}")
+
     def payoff(self, S):
         S = np.asarray(S, dtype=float)
         if self.kind == "stock":
