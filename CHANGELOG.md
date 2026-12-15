@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `chain` no longer crashes with `KeyError: 'expiry'` when there are no usable live quotes, as before the US
+  open, when Yahoo shows zero bids and asks apart from a few stale quotes far from the money. It now exits
+  with a message saying why (market closed, with the New York time, or a holiday or delayed feed) and
+  suggests `--demo`. Such a chain is no longer cached, so it isn't reused for 15 minutes after the open.
+
 ## 1.0.0 — 2026-12-12
 
 ### Added

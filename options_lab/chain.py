@@ -75,10 +75,32 @@ def fetch_chain(ticker: str, max_expiries: int = 8, min_days: int = 2, use_cache
             rows.append(d)
     quotes = pd.concat(rows, ignore_index=True)
     chain = _finish(ticker, spot, _risk_free(), today, quotes)
+    # Outside market hours Yahoo shows zero bids and asks, apart from a few stale quotes far from the money,
+    # so nothing near the spot is left to measure volatility. Check before caching, so such a chain
+    # isn't reused for 15 minutes after the open.
+    if term_structure(chain).empty or expected_moves(chain).empty:
+        raise ValueError(_no_quotes_message(ticker, quotes))
     if use_cache:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         pd.to_pickle(chain, path)
     return chain
+
+
+def _no_quotes_message(ticker: str, quotes: pd.DataFrame, now: pd.Timestamp | None = None) -> str:
+    """Explain why no contract has a usable bid/ask, instead of failing later on an empty table."""
+    n = len(quotes)
+    quoted = int(((quotes["bid"] > 0) & (quotes["ask"] > quotes["bid"])).sum())
+    detail = (f"all {n:,} option contracts show a zero bid and ask" if not quoted else
+              f"only {quoted:,} of {n:,} option contracts have a bid and ask, "
+              "too few near the current price to measure implied volatility")
+    now = now if now is not None else pd.Timestamp.now(tz="America/New_York")
+    open_now = now.weekday() < 5 and (9, 30) <= (now.hour, now.minute) < (16, 0)
+    why = ("The market should be open, so it may be a holiday or Yahoo Finance's feed may be delayed."
+           if open_now else
+           f"The US options market is closed (it is {now:%a %H:%M} in New York; "
+           "regular hours are Mon-Fri 9:30-16:00).")
+    return (f"No live quotes for {ticker}: {detail}. {why} "
+            "Try again when it opens, or run with --demo for a sample report.")
 
 
 def demo_chain(ticker: str = "DEMO", spot: float = 500.0, rate: float = 0.04, seed: int = 0) -> Chain:

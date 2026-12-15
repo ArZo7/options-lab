@@ -111,3 +111,52 @@ def test_cli_new_commands(tmp_path, capsys):
 def test_cli_reports_bad_input(capsys):
     assert main(["iv", "--spot", "100", "--strike", "100", "--days", "30", "--price", "500"]) == 2
     assert "no-arbitrage" in capsys.readouterr().err
+
+
+class _ClosedMarketTicker:
+    """Stands in for yfinance.Ticker before the open: every bid and ask is zero, except one stale quote
+    on a deep in-the-money call, as Yahoo shows overnight."""
+
+    options = ("2027-01-15", "2027-02-19")
+    fast_info = {"lastPrice": 500.0}
+
+    def __init__(self, ticker):
+        pass
+
+    def option_chain(self, expiry):
+        import types
+
+        import pandas as pd
+        df = pd.DataFrame({"strike": [300.0, 480.0, 500.0, 520.0], "bid": 0.0, "ask": 0.0,
+                           "lastPrice": [200.0, 25.0, 12.0, 4.0], "volume": 0, "openInterest": 100,
+                           "impliedVolatility": 0.2})
+        calls = df.copy()
+        calls.loc[0, ["bid", "ask"]] = [205.0, 209.0]
+        return types.SimpleNamespace(calls=calls, puts=df)
+
+
+def test_chain_without_live_quotes_explains_instead_of_crashing(monkeypatch, tmp_path, capsys):
+    import yfinance
+
+    monkeypatch.setattr(yfinance, "Ticker", _ClosedMarketTicker)
+    monkeypatch.setattr(ch, "_risk_free", lambda: 0.04)
+    monkeypatch.setattr(ch, "CACHE_DIR", tmp_path / "cache")
+    assert main(["chain", "SPY", "--out", str(tmp_path / "out")]) == 2
+    err = capsys.readouterr().err
+    assert "No live quotes for SPY" in err and "too few near the current price" in err and "--demo" in err
+    assert "Traceback" not in err
+    assert not (tmp_path / "cache").exists()  # the empty chain must not be cached for after the open
+
+
+def test_no_quotes_message_says_whether_the_market_is_closed():
+    import pandas as pd
+
+    q = pd.DataFrame({"bid": [0.0, 0.0], "ask": [0.0, 0.0]})
+    closed = ch._no_quotes_message("SPY", q, pd.Timestamp("2026-12-15 05:16", tz="America/New_York"))
+    assert "market is closed" in closed and "Tue 05:16" in closed
+    weekend = ch._no_quotes_message("SPY", q, pd.Timestamp("2026-12-19 11:00", tz="America/New_York"))
+    assert "market is closed" in weekend
+    open_hours = ch._no_quotes_message("SPY", q, pd.Timestamp("2026-12-15 11:00", tz="America/New_York"))
+    assert "holiday" in open_hours
+    wide = ch._no_quotes_message("SPY", pd.DataFrame({"bid": [1.0, 0.0], "ask": [3.0, 0.0]}))
+    assert "only 1 of 2" in wide and "too few near the current price" in wide
